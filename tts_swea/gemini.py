@@ -5,7 +5,7 @@ import re
 import requests
 
 
-DEFAULT_MODEL = "gemini-3.8-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
 
 class GeminiError(RuntimeError):
@@ -13,7 +13,7 @@ class GeminiError(RuntimeError):
 
 
 class GeminiChat:
-    def __init__(self, api_key: str, model: str = DEFAULT_MODEL):
+    def __init__(self, api_key: str, model: str = DEFAULT_MODEL, thinking_level: str = "low"):
         self.api_key = api_key.strip()
         self.model = model.strip()
         if not self.api_key or self.api_key == "cheia_ta_aici":
@@ -23,6 +23,9 @@ class GeminiChat:
             )
         if not re.fullmatch(r"[A-Za-z0-9._-]+", self.model):
             raise GeminiError("GEMINI_MODEL trebuie să fie un ID de model, fără URL sau models/.")
+        self.thinking_level = thinking_level.strip().lower()
+        if self.thinking_level not in {"low", "medium", "high", "auto"}:
+            raise GeminiError("GEMINI_THINKING_LEVEL trebuie să fie low, medium, high sau auto.")
         self.history = []
 
     def send(self, text: str) -> str:
@@ -30,6 +33,11 @@ class GeminiChat:
         if not text:
             raise GeminiError("Nu există text de trimis către Gemini.")
         contents = self.history + [{"role": "user", "parts": [{"text": text}]}]
+        generation_config = {"maxOutputTokens": 2048}
+        # 3.8 Flash permite low/medium/high; alte modele își păstrează setările
+        # native, pentru a nu trimite parametri incompatibili sau mai lenți.
+        if self.model == "gemini-3.8-flash" and self.thinking_level != "auto":
+            generation_config["thinkingConfig"] = {"thinkingLevel": self.thinking_level}
         try:
             response = requests.post(
                 f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent",
@@ -37,10 +45,12 @@ class GeminiChat:
                 json={
                     "systemInstruction": {"parts": [{"text": (
                         "Ești un asistent conversațional pentru o demonstrație. "
-                        "Răspunde în română, clar și concis, de regulă în 2-4 propoziții."
+                        "Răspunde în română, de regulă în 1-3 propoziții scurte. "
+                        "Oferă un răspuns mai detaliat atunci când utilizatorul îl cere. "
+                        "Folosește text simplu, potrivit pentru rostire, fără introduceri repetitive."
                     )}]},
                     "contents": contents,
-                    "generationConfig": {"maxOutputTokens": 2048},
+                    "generationConfig": generation_config,
                 },
                 timeout=(5, 120),
             )

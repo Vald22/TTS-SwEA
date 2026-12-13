@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7f3">
+  <title>SwEA — O conversație, mai aproape</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='20' fill='%23234436'/%3E%3Cpath d='M32 13L37 27L51 32L37 37L32 51L27 37L13 32L27 27Z' fill='%23ddedb6'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="{{ url_for('static', filename='chat.css') }}">
+  <script type="module" src="{{ url_for('static', filename='chat.js') }}"></script>
+</head>
+<body>
+  <svg class="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="spark" viewBox="0 0 24 24"><path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5Z"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></symbol>
+    <symbol id="send-icon" viewBox="0 0 24 24"><path d="m5 12 7-7 7 7M12 5v15"/></symbol>
+    <symbol id="volume" viewBox="0 0 24 24"><path d="m11 5-6 4H2v6h3l6 4ZM15 8a6 6 0 0 1 0 8M18 5a10 10 0 0 1 0 14"/></symbol>
+    <symbol id="muted" viewBox="0 0 24 24"><path d="m11 5-6 4H2v6h3l6 4ZM16 9l6 6M22 9l-6 6"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-5-5 5 5-5 5"/></symbol>
+  </svg>
+
+  <div class="app">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="SwEA, pagina principală">
+        <span class="brand-mark"><svg><use href="#spark"/></svg></span>
+        <span><strong>SwEA<span class="brand-dot">.</span></strong><span class="brand-caption">Un dialog, în ritmul tău.</span></span>
+      </a>
+      <button id="new-chat" class="button secondary" type="button" disabled><svg><use href="#plus"/></svg><span>Conversație nouă</span></button>
+    </header>
+
+    <main class="chat-card" aria-label="Chat cu asistentul">
+      <header class="chat-header">
+        <div class="chat-heading"><h1>Conversația ta</h1><span class="availability"><span></span>În română, oricând</span></div>
+        <button id="voice-toggle" class="voice-toggle" type="button" aria-pressed="true" title="Activează sau dezactivează răspunsurile vocale"><svg><use href="#volume"/></svg><span>Voce activă</span><span class="toggle-track" aria-hidden="true"></span></button>
+      </header>
+
+      <div id="conversation" class="conversation">
+        <section id="welcome" class="welcome">
+          <div class="welcome-art" aria-hidden="true"><div class="orbit orbit-one"></div><div class="orbit orbit-two"></div><span class="welcome-mark"><svg><use href="#spark"/></svg></span><i class="little-dot"></i><i class="little-plus">+</i></div>
+          <span class="eyebrow">PUȚIN MAI SIMPLU. PUȚIN MAI UMAN.</span>
+          <h2>Cu ce te pot ajuta astăzi?</h2>
+          <p>O întrebare, o idee sau doar un salut.<br>Scrie-mi sau apasă pe microfon și hai să vorbim.</p>
+          <div class="suggestions" aria-label="Idei pentru început">
+            <button type="button" data-prompt="Salut! Ce poți face?">Ce poți face?<svg><use href="#arrow"/></svg></button>
+            <button type="button" data-prompt="Explică-mi pe scurt ce este inteligența artificială.">Explică-mi ceva<svg><use href="#arrow"/></svg></button>
+            <button type="button" data-prompt="Dă-mi o idee interesantă pentru un proiect de facultate.">Am nevoie de o idee<svg><use href="#arrow"/></svg></button>
+          </div>
+        </section>
+        <div id="messages" class="messages" role="log" aria-live="polite" aria-relevant="additions" aria-label="Mesajele conversației"></div>
+        <div id="thinking" class="thinking" hidden><span class="avatar assistant-avatar"><svg><use href="#spark"/></svg></span><span class="typing-dots"><i></i><i></i><i></i></span><span>Asistentul scrie</span></div>
+      </div>
+
+      <div class="composer-area">
+        <div id="error" class="error" role="alert" hidden></div>
+        <form id="chat-form" class="composer">
+          <label class="sr-only" for="message">Mesajul tău</label>
+          <textarea id="message" placeholder="Scrie un mesaj…" rows="1" maxlength="4000" disabled></textarea>
+          <div class="composer-actions">
+            <button id="record" class="record-button" type="button" aria-label="Înregistrează un mesaj vocal" title="Înregistrează un mesaj vocal" disabled><svg><use href="#mic"/></svg></button>
+            <span class="action-divider"></span>
+            <button id="send" class="send-button" type="submit" aria-label="Trimite mesajul" title="Trimite mesajul" disabled><svg><use href="#send-icon"/></svg></button>
+          </div>
+        </form>
+        <div class="composer-footer"><span id="status" role="status" aria-live="polite">Se deschide conversația…</span><span class="keyboard-hint"><kbd>Enter</kbd> trimite <span>·</span> <kbd>Shift + Enter</kbd> rând nou</span></div>
+      </div>
+    </main>
+    <footer class="page-footer"><span class="footer-dot"></span>Text și voce. Aceeași conversație.<span class="footer-right">SwEA · Asistent AI</span></footer>
+  </div>
+</body>
+</html>
