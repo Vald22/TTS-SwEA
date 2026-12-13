@@ -31,6 +31,7 @@ class Element {
   replaceChildren(...children) { this.text = ""; this.children = []; this.append(...children); }
   replaceWith(child) { this.parent.children[this.parent.children.indexOf(this)] = child; child.parent = this.parent; }
   setAttribute(name, value) { this.attributes[name] = value; }
+  focus() { this.focused = true; }
   addEventListener(name, callback) { this.listeners[name] = callback; }
   emit(name, event = {}) { if (!this.disabled) return this.listeners[name]?.(event); }
   descendants() { return this.children.flatMap((child) => [child, ...child.descendants()]); }
@@ -75,7 +76,7 @@ async function setup(options = {}) {
   const root = new Element();
   const elements = {};
   for (const id of ["message", "send", "new-chat", "record", "voice-toggle", "status", "thinking",
-    "chat-form", "conversation", "messages", "welcome", "error"]) {
+    "chat-form", "conversation", "messages", "welcome", "error", "discard-transcript"]) {
     elements[id] = new Element();
     root.append(elements[id]);
   }
@@ -134,11 +135,24 @@ async function setup(options = {}) {
   const context = vm.createContext({
     document, navigator: { mediaDevices: { getUserMedia() {} } },
     window: { AudioWorkletNode: class {}, addEventListener() {} },
-    crypto: { randomUUID }, AudioContext, Recorder: class {}, atob, TextDecoder,
+    crypto: { randomUUID }, AudioContext, atob, TextDecoder,
+    Recorder: class {
+      async start() {}
+      async stop() { return "wav"; }
+      async cancel() {}
+    },
+    FormData: class {
+      append(name, value, filename) { this.audio = { name, value, filename }; }
+    },
     AbortController: class { abort() {} },
     setTimeout: (callback, delay) => { timers.push({ callback, delay }); },
+    setInterval() {},
     clearInterval() {},
     fetch: async (path, request = {}) => {
+      if (path === "/api/transcribe") {
+        requests.push({ path, body: request.body });
+        return options.transcribe ? options.transcribe() : response({ text: "Buna dimineata" });
+      }
       const body = request.body ? JSON.parse(request.body) : null;
       requests.push({ path, body });
       if (path === "/api/chat") return options.chat ? options.chat(body) : success(body);
@@ -161,6 +175,47 @@ async function setup(options = {}) {
 export async function runFrontendTests() {
   const passed = [];
   async function check(name, run) { await run(); passed.push(name); }
+
+  await check("Dictarea rămâne în câmpul de mesaj până la confirmare și trimite textul corectat", async () => {
+    const ui = await setup();
+    ui.elements["voice-toggle"].emit("click");
+    await ui.elements.record.emit("click");
+    await ui.elements.record.emit("click");
+    assert.deepEqual(ui.requests.map(({ path }) => path), ["/api/conversation", "/api/transcribe"]);
+    assert.equal(ui.app.messages.length, 0);
+    assert.equal(ui.elements.message.value, "Buna dimineata");
+    assert.equal(ui.elements.message.disabled, false);
+    assert.equal(ui.elements.send.disabled, false);
+    assert.equal(ui.elements["discard-transcript"].hidden, false);
+    ui.elements.message.value = "Bună dimineața!";
+    await ui.elements["chat-form"].emit("submit", { preventDefault() {} });
+    assert.equal(ui.requests.at(-1).path, "/api/chat");
+    assert.equal(ui.requests.at(-1).body.text, "Bună dimineața!");
+    assert.equal(ui.elements["discard-transcript"].hidden, true);
+  });
+
+  await check("Renunțarea la transcriere restaurează textul scris anterior", async () => {
+    const ui = await setup();
+    ui.elements.message.value = "Text scris anterior.";
+    await ui.elements.record.emit("click");
+    await ui.elements.record.emit("click");
+    assert.equal(ui.elements.message.value, "Text scris anterior.\nBuna dimineata");
+    ui.elements["discard-transcript"].emit("click");
+    assert.equal(ui.elements.message.value, "Text scris anterior.");
+    assert.equal(ui.elements["discard-transcript"].hidden, true);
+    assert.equal(ui.requests.some(({ path }) => path === "/api/chat"), false);
+  });
+
+  await check("O eroare de transcriere păstrează textul scris și afișează eroarea", async () => {
+    const ui = await setup({ transcribe: () => response({ error: "Nu am recunoscut nicio replică." }, 422) });
+    ui.elements.message.value = "Întrebarea mea";
+    await ui.elements.record.emit("click");
+    await ui.elements.record.emit("click");
+    assert.equal(ui.elements.message.value, "Întrebarea mea");
+    assert.equal(ui.elements.error.textContent, "Nu am recunoscut nicio replică.");
+    assert.equal(ui.elements["discard-transcript"].hidden, true);
+    assert.equal(ui.requests.some(({ path }) => path === "/api/chat"), false);
+  });
 
   await check("Send se activează pentru text valid și se blochează pe durata trimiterii", async () => {
     const model = deferred();

@@ -8,6 +8,7 @@ let phase = "loading";
 let voiceEnabled = true;
 let recorder = null;
 let recordingTimer;
+let draftBeforeDictation = null;
 const audioPlayer = new BufferedSpeechPlayer();
 let playbackVersion = 0;
 let pendingSpeech = null;
@@ -46,12 +47,13 @@ function updateControls() {
   const idle = phase === "idle";
   input.disabled = !idle;
   $("send").disabled = !idle || !input.value.trim();
+  $("discard-transcript").hidden = !idle || draftBeforeDictation === null;
   $("new-chat").disabled = !idle;
   $("voice-toggle").disabled = !idle && phase !== "speech-error";
   $("record").disabled = !hasMicrophone || (!idle && phase !== "recording");
   $("record").classList.toggle("recording", phase === "recording");
   $("record").replaceChildren(icon(phase === "recording" ? "stop" : "mic"));
-  const recordLabel = phase === "recording" ? "Oprește înregistrarea și trimite" : "Înregistrează un mesaj vocal";
+  const recordLabel = phase === "recording" ? "Oprește înregistrarea și transcrie" : "Înregistrează un mesaj vocal";
   $("record").setAttribute("aria-label", recordLabel);
   $("record").title = hasMicrophone ? recordLabel : "Microfonul necesită un browser compatibil pe localhost sau HTTPS.";
   input.placeholder = phase === "recording" ? "Te ascult… apasă din nou pe microfon pentru oprire." : "Scrie un mesaj…";
@@ -63,7 +65,9 @@ function updateControls() {
 
 function setPhase(value) {
   phase = value;
-  $("status").textContent = statusText[value];
+  $("status").textContent = value === "idle" && draftBeforeDictation !== null
+    ? "Verifică transcrierea înainte de trimitere."
+    : statusText[value];
   $("status").dataset.phase = value;
   $("thinking").hidden = value !== "thinking" && value !== "retrying";
   $("chat-form").setAttribute("aria-busy", String(!["idle", "speech-error"].includes(value)));
@@ -111,7 +115,7 @@ function renderMessages() {
         retry.type = "button";
         retry.className = "retry-button";
         retry.textContent = "Reîncearcă mesajul";
-        retry.addEventListener("click", () => sendMessage(message.text, message));
+        retry.addEventListener("click", () => sendMessage(message.text, { retryMessage: message }));
         body.append(retry);
       }
     }
@@ -190,14 +194,17 @@ async function playReply(message, continueTurn = false) {
   }
 }
 
-async function sendMessage(text, retryMessage = null) {
+async function sendMessage(text, { retryMessage = null, fromComposer = false } = {}) {
   text = text.trim();
   if (phase !== "idle" || !text) return;
   if (text.length > 4000) { showError("Mesajul poate avea maximum 4.000 de caractere."); return; }
   showError();
   if (voiceEnabled) audioPlayer.prime();
-  input.value = "";
-  resizeInput();
+  if (fromComposer) {
+    draftBeforeDictation = null;
+    input.value = "";
+    resizeInput();
+  }
   const pending = retryMessage || {
     id: crypto.randomUUID(), request_id: crypto.randomUUID(), role: "user", text,
     created_at: new Date().toISOString(),
@@ -272,8 +279,14 @@ async function finishRecording() {
     form.append("audio", audio, "replica.wav");
     const response = await request("/api/transcribe", { method: "POST", body: form });
     const data = await response.json();
+    const transcript = typeof data.text === "string" ? data.text.trim() : "";
+    if (!transcript) throw new Error("Nu am recunoscut nicio replică. Încearcă din nou.");
+    draftBeforeDictation ??= input.value;
+    const separator = input.value && !input.value.endsWith("\n") ? "\n" : "";
+    input.value += separator + transcript;
+    resizeInput();
     setPhase("idle");
-    await sendMessage(data.text);
+    input.focus();
   } catch (error) {
     await recorder?.cancel();
     recorder = null;
@@ -282,12 +295,26 @@ async function finishRecording() {
   }
 }
 
-$("chat-form").addEventListener("submit", (event) => { event.preventDefault(); sendMessage(input.value); });
+function submitDraft(event) {
+  event.preventDefault();
+  return sendMessage(input.value, { fromComposer: true });
+}
+
+$("chat-form").addEventListener("submit", submitDraft);
 input.addEventListener("input", () => { resizeInput(); updateControls(); });
 input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-    event.preventDefault(); sendMessage(input.value);
+    submitDraft(event);
   }
+});
+$("discard-transcript").addEventListener("click", () => {
+  if (phase !== "idle" || draftBeforeDictation === null) return;
+  input.value = draftBeforeDictation;
+  draftBeforeDictation = null;
+  showError();
+  resizeInput();
+  setPhase("idle");
+  input.focus();
 });
 document.querySelectorAll("[data-prompt]").forEach((button) => button.addEventListener("click", () => sendMessage(button.dataset.prompt)));
 $("record").addEventListener("click", () => phase === "recording" ? finishRecording() : startRecording());
@@ -312,6 +339,7 @@ $("new-chat").addEventListener("click", async () => {
   try {
     await postJson("/api/conversation/reset", {});
     messages = [];
+    draftBeforeDictation = null;
     input.value = "";
     resizeInput();
     renderMessages();

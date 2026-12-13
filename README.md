@@ -58,11 +58,17 @@ sudo apt install ffmpeg
 
 ### Serverul RobinASR în Docker
 
-Pentru transcrierea de la microfon sau din fișiere audio, pornește serviciul
-Docker și lansează containerul RobinASR într-un terminal.
+Pentru transcrierea în română de la microfon sau din fișiere audio, pornește
+serviciul Docker și descarcă imaginea RobinASR pentru CPU.
 
 ```bash
 sudo systemctl start docker
+sudo docker pull racai/robinasr:cpu
+```
+
+Apoi pornește containerul din imaginea descărcată.
+
+```bash
 sudo docker run --rm --name robinasr \
   -p 127.0.0.1:8888:8888 \
   racai/robinasr:cpu
@@ -93,8 +99,10 @@ Deschide **http://127.0.0.1:5000** în browser.
 - Scrie un mesaj și apasă **Enter** sau butonul de trimitere. **Shift + Enter**
   adaugă un rând nou.
 - Pentru voce, pornește serverul STT și apasă microfonul. Permite accesul în
-  browser, vorbește și apasă din nou pentru oprire și trimitere. Înregistrarea
-  se oprește automat după un minut.
+  browser, vorbește și apasă din nou pentru oprire și transcriere. Înregistrarea
+  se oprește automat după un minut. Textul recunoscut apare în câmpul de mesaj,
+  unde îl poți corecta înainte de a apăsa **Trimite** sau **Enter**. Cu
+  **Renunță la transcriere** revii la textul scris înainte de dictare.
 - Mesajul recunoscut și răspunsul AI apar în aceeași conversație. Răspunsurile
   sunt redate prin gTTS în română, direct în browser, la ieșirea audio aleasă în
   sistem. **Voce activă** comută redarea automată; **Ascultă** reia un răspuns.

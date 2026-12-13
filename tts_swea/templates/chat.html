@@ -63,7 +63,13 @@
             <button id="send" class="send-button" type="submit" aria-label="Trimite mesajul" title="Trimite mesajul" disabled><svg><use href="#send-icon"/></svg></button>
           </div>
         </form>
-        <div class="composer-footer"><span id="status" role="status" aria-live="polite">Se deschide conversația…</span><span class="keyboard-hint"><kbd>Enter</kbd> trimite <span>·</span> <kbd>Shift + Enter</kbd> rând nou</span></div>
+        <div class="composer-footer">
+          <div class="composer-status">
+            <span id="status" role="status" aria-live="polite">Se deschide conversația…</span>
+            <button id="discard-transcript" type="button" hidden>Renunță la transcriere</button>
+          </div>
+          <span class="keyboard-hint"><kbd>Enter</kbd> trimite <span>·</span> <kbd>Shift + Enter</kbd> rând nou</span>
+        </div>
       </div>
     </main>
     <footer class="page-footer"><span class="footer-dot"></span>Text și voce. Aceeași conversație.<span class="footer-right">SwEA · Asistent AI</span></footer>

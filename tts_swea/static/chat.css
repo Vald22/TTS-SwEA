@@ -666,6 +666,22 @@ svg {
   min-height:13px;
 }
 
+.composer-status {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:4px 10px;
+}
+
+#discard-transcript {
+  background:transparent;
+  border:0;
+  padding:4px 0;
+  color:#425c34;
+  font-size:11px;
+  text-decoration:underline;
+}
+
 .keyboard-hint {
   white-space:nowrap;
 }
