@@ -3,6 +3,7 @@
 import argparse
 import base64
 from collections import OrderedDict
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from io import BytesIO
@@ -13,13 +14,13 @@ from time import perf_counter
 import wave
 
 from dotenv import load_dotenv
-from flask import Flask, jsonify, render_template, request, send_file, session
+from flask import Flask, Response, jsonify, render_template, request, send_file, session
 import requests
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from .cli import DEFAULT_URL, PROJECT_ROOT, transcribe_audio
 from .gemini import DEFAULT_MODEL, GeminiChat, GeminiError
-from .speech import SpeechError, synthesize_speech_parts
+from .speech import SpeechError, iter_speech_parts, split_speech_text, synthesize_speech_parts
 
 
 @dataclass
@@ -192,7 +193,7 @@ def create_app(config=None):
         data = request.get_json(silent=True)
         message_id = data.get("message_id") if isinstance(data, dict) else None
         audio_format = data.get("format", "mp3") if isinstance(data, dict) else "mp3"
-        if audio_format not in ("mp3", "segments"):
+        if audio_format not in ("mp3", "segments", "stream"):
             return jsonify(error="Formatul audio solicitat nu este valid."), 400
         current = conversation()
         with current.lock:
@@ -203,21 +204,58 @@ def create_app(config=None):
                 current.audio_cache.move_to_end(message_id)
         if reply is None:
             return jsonify(error="Răspunsul nu mai este disponibil pentru redare."), 404
-        started = perf_counter()
-        cached = audio is not None
-        if not cached:
-            try:
-                audio = synthesize_speech_parts(reply["text"])
-            except SpeechError as exc:
-                return jsonify(error=str(exc)), 502
+
+        def remember(parts):
             with current.lock:
                 if reply in current.messages:
-                    current.audio_cache[message_id] = audio
+                    current.audio_cache[message_id] = parts
                     # Maximum 4 răspunsuri audio și 4 MiB, inclusiv toate fragmentele.
                     while (len(current.audio_cache) > 4
                            or sum(len(part) for parts in current.audio_cache.values()
                                   for part in parts) > 4 * 1024 * 1024):
                         current.audio_cache.popitem(last=False)
+
+        cached = audio is not None
+        if audio_format == "stream":
+            fragments = split_speech_text(reply["text"]) if not cached else []
+            count = len(audio) if cached else len(fragments)
+
+            def stream():
+                parts = []
+                # Închiderea răspunsului oprește și sarcinile de sinteză încă neîncepute.
+                def ordered_parts():
+                    if cached:
+                        yield from audio
+                    else:
+                        yield from iter_speech_parts(fragments)
+
+                try:
+                    with closing(ordered_parts()) as source:
+                        for index, part in enumerate(source):
+                            parts.append(part)
+                            yield app.json.dumps({
+                                "audio": base64.b64encode(part).decode("ascii"),
+                                "last": index + 1 == count,
+                            }) + "\n"
+                except SpeechError as exc:
+                    yield app.json.dumps({"error": str(exc)}) + "\n"
+                    return
+                if not cached and parts:
+                    remember(tuple(parts))
+                yield app.json.dumps({"done": True}) + "\n"
+
+            return Response(stream(), mimetype="application/x-ndjson", headers={
+                "X-Audio-Cache": "hit" if cached else "miss",
+                "X-Accel-Buffering": "no",
+            })
+
+        started = perf_counter()
+        if not cached:
+            try:
+                audio = synthesize_speech_parts(reply["text"])
+            except SpeechError as exc:
+                return jsonify(error=str(exc)), 502
+            remember(audio)
         if audio_format == "segments":
             response = jsonify(segments=[base64.b64encode(part).decode("ascii") for part in audio],
                                mime_type="audio/mpeg")

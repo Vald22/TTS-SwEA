@@ -1,5 +1,6 @@
 from io import BytesIO
 import base64
+import json
 from collections import Counter
 from html.parser import HTMLParser
 import unittest
@@ -261,6 +262,53 @@ class WebTests(unittest.TestCase):
             self.assertEqual(response.status_code, 502)
             self.assertNotIn("segments", response.get_json())
         self.assertEqual(synthesize.call_count, 2)
+
+    @patch("tts_swea.web.GeminiChat.send", return_value="Răspuns")
+    @patch("tts_swea.web.split_speech_text", return_value=["prima", "a doua"])
+    def test_speech_stream_delivers_fragments_before_completion_and_caches_complete_audio(self, split, send):
+        next_fragment = []
+
+        def generate(fragments):
+            yield b"first MP3"
+            next_fragment.append(True)
+            yield b"second MP3"
+
+        message_id = self.send().get_json()["reply"]["id"]
+        body = {"message_id": message_id, "format": "stream"}
+        with patch("tts_swea.web.iter_speech_parts", side_effect=generate) as synthesize:
+            with self.client.post("/api/speech", json=body, buffered=False) as response:
+                self.assertEqual(response.mimetype, "application/x-ndjson")
+                records = iter(response.response)
+                first = json.loads(next(records))
+                self.assertEqual(next_fragment, [])
+                self.assertEqual(base64.b64decode(first["audio"]), b"first MP3")
+                self.assertFalse(first["last"])
+                second = json.loads(next(records))
+                self.assertEqual(base64.b64decode(second["audio"]), b"second MP3")
+                self.assertTrue(second["last"])
+                self.assertEqual(json.loads(next(records)), {"done": True})
+            with self.client.post("/api/speech", json=body) as replay:
+                self.assertEqual(replay.headers["X-Audio-Cache"], "hit")
+                self.assertEqual([json.loads(line) for line in replay.data.splitlines()],
+                                 [first, second, {"done": True}])
+            synthesize.assert_called_once()
+
+    @patch("tts_swea.web.GeminiChat.send", return_value="Răspuns")
+    @patch("tts_swea.web.split_speech_text", return_value=["prima", "a doua"])
+    def test_speech_stream_reports_midstream_failure_and_does_not_cache_it(self, split, send):
+        def generate(fragments):
+            yield b"first MP3"
+            raise SpeechError("Al doilea fragment a eșuat")
+
+        message_id = self.send().get_json()["reply"]["id"]
+        body = {"message_id": message_id, "format": "stream"}
+        with patch("tts_swea.web.iter_speech_parts", side_effect=generate) as synthesize:
+            for _ in range(2):
+                with self.client.post("/api/speech", json=body) as response:
+                    records = [json.loads(line) for line in response.data.splitlines()]
+                    self.assertFalse(records[0]["last"])
+                    self.assertEqual(records[1:], [{"error": "Al doilea fragment a eșuat"}])
+            self.assertEqual(synthesize.call_count, 2)
 
     def test_foreign_origins_and_oversized_uploads_are_rejected(self):
         response = self.client.post("/api/chat", json={"text": "Salut"}, headers={"Origin": "https://example.com"})

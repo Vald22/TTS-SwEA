@@ -20,7 +20,7 @@ class SpeechTests(unittest.TestCase):
         parts = speech.split_speech_text(text)
         self.assertGreater(len(parts), 1)
         self.assertEqual(" ".join(parts), " ".join(text.split()))
-        self.assertTrue(all(len(part) <= 180 for part in parts))
+        self.assertTrue(all(len(part) <= 100 for part in parts))
         self.assertEqual(sum("3.14" in part for part in parts), 3)
         self.assertEqual(speech.split_speech_text("  "), [])
         self.assertEqual(speech.split_speech_text("x" * 200), ["x" * 200])

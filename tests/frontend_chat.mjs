@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { atob } from "node:buffer";
+import { ReadableStream } from "node:stream/web";
+import { TextDecoder, TextEncoder } from "node:util";
 import vm from "node:vm";
 
 class Element {
@@ -39,6 +41,21 @@ const response = (data, status = 200) => ({
   ok: status < 400, status,
   json: async () => JSON.parse(JSON.stringify(data)),
 });
+
+const line = (record) => new TextEncoder().encode(`${JSON.stringify(record)}\n`);
+
+function speechResponse(segments = ["bXAz"]) {
+  return {
+    ...response({}),
+    body: new ReadableStream({ start(controller) {
+      segments.forEach((audio, index) => {
+        controller.enqueue(line({ audio, last: index === segments.length - 1 }));
+      });
+      controller.enqueue(line({ done: true }));
+      controller.close();
+    } }),
+  };
+}
 
 function deferred() {
   let resolve;
@@ -90,6 +107,7 @@ async function setup(options = {}) {
     constructor() {
       this.state = state.audioBlocked ? "suspended" : "running";
       this.sampleRate = 1000;
+      this.currentTime = 0;
       this.destination = {};
       contexts.push(this);
     }
@@ -105,7 +123,7 @@ async function setup(options = {}) {
       const context = this;
       const source = {
         started: false, connect() {}, disconnect() {}, stop() {},
-        start() { this.started = true; },
+        start(when, offset, duration) { this.started = true; Object.assign(this, { when, offset, duration }); },
         finish() { this.onended?.(); },
         fail() { context.state = "interrupted"; context.onstatechange?.(); },
       };
@@ -116,14 +134,15 @@ async function setup(options = {}) {
   const context = vm.createContext({
     document, navigator: { mediaDevices: { getUserMedia() {} } },
     window: { AudioWorkletNode: class {}, addEventListener() {} },
-    crypto: { randomUUID }, AudioContext, Recorder: class {}, atob,
+    crypto: { randomUUID }, AudioContext, Recorder: class {}, atob, TextDecoder,
+    AbortController: class { abort() {} },
     setTimeout: (callback, delay) => { timers.push({ callback, delay }); },
     clearInterval() {},
     fetch: async (path, request = {}) => {
       const body = request.body ? JSON.parse(request.body) : null;
       requests.push({ path, body });
       if (path === "/api/chat") return options.chat ? options.chat(body) : success(body);
-      if (path === "/api/speech") return options.speech ? options.speech(body) : response({ segments: ["bXAz"] });
+      if (path === "/api/speech") return options.speech ? options.speech(body) : speechResponse();
       return response({ messages: options.messages || [] });
     },
   });
@@ -193,7 +212,7 @@ export async function runFrontendTests() {
     ui.elements["voice-toggle"].listeners.click();
     assert.equal(ui.app.voiceEnabled, true);
     await ui.app.sendMessage("În timpul sintezei");
-    speech.resolve(response({ segments: ["bXAz"] }));
+    speech.resolve(speechResponse());
     await drain();
     assert.equal(ui.audios.length, 1);
     assert.equal(ui.app.phase, "speaking");
@@ -207,7 +226,7 @@ export async function runFrontendTests() {
 
   await check("Eroarea vocală păstrează blocarea și permite reîncercarea", async () => {
     let attempts = 0;
-    const ui = await setup({ speech: () => ++attempts === 1 ? response({ error: "Voce indisponbilă" }, 502) : response({ segments: ["bXAz"] }) });
+    const ui = await setup({ speech: () => ++attempts === 1 ? response({ error: "Voce indisponibilă" }, 502) : speechResponse() });
     await ui.app.sendMessage("Salut");
     assert.equal(ui.app.phase, "speech-error");
     assert.equal(ui.elements.message.disabled, true);
@@ -303,37 +322,58 @@ export async function runFrontendTests() {
     assert.equal(ui.app.messages.length, 2);
   });
 
-  await check("Fragmentele sunt decodate complet și redate în ordine într-un singur buffer", async () => {
-    const first = deferred(), second = deferred(), third = deferred();
-    const waiting = [first, second, third];
+  await check("Redarea începe cu audio în avans și programează următoarele fragmente fără goluri", async () => {
+    let controller;
+    const body = new ReadableStream({ start(value) { controller = value; } });
     const ui = await setup({
-      speech: () => response({ segments: ["AQ==", "Ag==", "Aw=="] }),
-      decode: (marker) => waiting[marker - 1].promise,
+      speech: () => ({ ...response({}), body }),
+      decode: () => new ui.AudioBuffer(1, 2000),
     });
     const sending = ui.app.sendMessage("Un răspuns în trei fragmente");
+    const first = line({ audio: "AQ==", last: false });
+    controller.enqueue(first.subarray(0, 10));
+    controller.enqueue(first.subarray(10));
+    await drain();
+    assert.equal(ui.audios.length, 0);
+    controller.enqueue(line({ audio: "Ag==", last: false }));
+    await drain();
+    assert.deepEqual(ui.decoded, [1, 2]);
+    assert.equal(ui.audios.length, 2);
+    assert.equal(ui.audios[1].when, ui.audios[0].when + ui.audios[0].duration);
+    assert.equal(ui.elements.send.disabled, true);
+    ui.contexts[0].currentTime = 2.2;
+    ui.audios[0].finish();
+    controller.enqueue(line({ audio: "Aw==", last: true }));
+    controller.enqueue(line({ done: true }));
+    controller.close();
     await drain();
     assert.deepEqual(ui.decoded, [1, 2, 3]);
-    assert.equal(ui.audios.length, 0);
-    for (const index of [1, 2]) {
-      const buffer = new ui.AudioBuffer(1, 100);
-      buffer.getChannelData(0).fill((index + 1) / 10);
-      waiting[index].resolve(buffer);
-    }
-    await drain();
-    assert.equal(ui.audios.length, 0);
-    assert.equal(ui.elements.send.disabled, true);
-    const buffer = new ui.AudioBuffer(1, 100);
-    buffer.getChannelData(0).fill(0.1);
-    first.resolve(buffer);
+    assert.equal(ui.audios[2].when, ui.audios[1].when + ui.audios[1].duration);
+    ui.audios[1].finish();
+    assert.equal(ui.app.phase, "speaking");
+    ui.audios[2].finish();
+    await sending;
+    assert.equal(ui.app.phase, "idle");
+  });
+
+  await check("O întârziere între fragmente reface bufferul fără să deblocheze chatul", async () => {
+    let controller;
+    const body = new ReadableStream({ start(value) { controller = value; } });
+    const ui = await setup({ speech: () => ({ ...response({}), body }), decode: () => new ui.AudioBuffer(1, 4000) });
+    const sending = ui.app.sendMessage("Salut");
+    controller.enqueue(line({ audio: "AQ==", last: false }));
     await drain();
     assert.equal(ui.audios.length, 1);
-    assert.equal(ui.audios[0].started, true);
-    const samples = ui.audios[0].buffer.getChannelData(0);
-    assert.deepEqual(Array.from(samples), Array.from(new Float32Array([
-      ...Array(100).fill(0.1), ...Array(100).fill(0.2), ...Array(100).fill(0.3),
-    ])));
-    assert.equal(ui.app.phase, "speaking");
+    ui.contexts[0].currentTime = 5;
     ui.audios[0].finish();
+    assert.match(ui.elements.status.textContent, /Se încarcă următorul fragment/);
+    assert.equal(ui.elements.message.disabled, true);
+    controller.enqueue(line({ audio: "Ag==", last: true }));
+    controller.enqueue(line({ done: true }));
+    controller.close();
+    await drain();
+    assert.equal(ui.audios[1].when, 5.05);
+    ui.audios[1].finish();
     await sending;
     assert.equal(ui.app.phase, "idle");
   });
@@ -344,7 +384,7 @@ export async function runFrontendTests() {
     buffer.getChannelData(0).fill(0);
     buffer.getChannelData(0).fill(0.5, 100, 150);
     buffer.getChannelData(0).fill(0.5, 200, 300);
-    const range = ui.app.player.range(buffer, 1, 3);
+    const range = ui.app.player.range(buffer, false, false);
     assert.equal(range.start, 60);
     assert.equal(range.end, 340);
     assert.equal(buffer.getChannelData(0).slice(range.start, range.end).filter((value) => value === 0).length, 130);
@@ -352,7 +392,7 @@ export async function runFrontendTests() {
 
   await check("Un fragment audio invalid oprește pregătirea fără redare parțială", async () => {
     const ui = await setup({
-      speech: () => response({ segments: ["AQ==", "Ag=="] }),
+      speech: () => speechResponse(["AQ==", "Ag=="]),
       decode: async (marker) => {
         if (marker === 2) throw new Error("Fragment audio invalid");
         return new ui.AudioBuffer();

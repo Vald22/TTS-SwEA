@@ -1,7 +1,8 @@
 """Sinteză în română prin gTTS și redare MP3 din memorie cu ffplay."""
 
-from io import BytesIO
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 import re
 import shutil
 import subprocess
@@ -13,7 +14,7 @@ class SpeechError(RuntimeError):
     """Sinteza sau redarea audio nu a reușit."""
 
 
-def split_speech_text(text: str, max_chars: int = 180) -> list[str]:
+def split_speech_text(text: str, max_chars: int = 100) -> list[str]:
     """Preferă sfârșitul unei propoziții și nu taie cuvintele sau zecimalele."""
     if max_chars <= 0:
         raise ValueError("Lungimea fragmentelor trebuie să fie pozitivă.")
@@ -50,15 +51,22 @@ def _synthesize_fragment(text: str) -> bytes:
     return mp3
 
 
-def synthesize_speech_parts(text: str) -> tuple[bytes, ...]:
-    """Pregătește maximum 3 fragmente simultan și păstrează ordinea textului."""
-    fragments = split_speech_text(text)
+def iter_speech_parts(fragments: Sequence[str]) -> Iterator[bytes]:
+    """Pornește în paralel sinteza și livrează fiecare rezultat în ordinea textului."""
     if not fragments:
-        return ()
+        return
     if len(fragments) == 1:
-        return (_synthesize_fragment(fragments[0]),)
-    with ThreadPoolExecutor(max_workers=min(3, len(fragments))) as workers:
-        return tuple(workers.map(_synthesize_fragment, fragments))
+        yield _synthesize_fragment(fragments[0])
+        return
+    workers = ThreadPoolExecutor(max_workers=min(3, len(fragments)))
+    try:
+        yield from workers.map(_synthesize_fragment, fragments)
+    finally:
+        workers.shutdown(wait=False, cancel_futures=True)
+
+
+def synthesize_speech_parts(text: str) -> tuple[bytes, ...]:
+    return tuple(iter_speech_parts(split_speech_text(text)))
 
 
 def synthesize_speech(text: str) -> bytes:

@@ -56,6 +56,28 @@ sudo apt install ffmpeg
 
 ## Utilizare
 
+### Serverul RobinASR în Docker
+
+Pentru transcrierea de la microfon sau din fișiere audio, pornește serviciul
+Docker și lansează containerul RobinASR într-un terminal.
+
+```bash
+sudo systemctl start docker
+sudo docker run --rm --name robinasr \
+  -p 127.0.0.1:8888:8888 \
+  racai/robinasr:cpu
+```
+
+Lasă containerul să ruleze și pornește aplicația într-un alt terminal.
+Serverul de transcriere va fi disponibil la `http://127.0.0.1:8888/transcribe`.
+
+Pentru a opri containerul, rulează comanda de mai jos dintr-un alt terminal.
+Opțiunea `--rm` face ca Docker să elimine automat containerul după oprire.
+
+```bash
+sudo docker stop robinasr
+```
+
 ### Interfața web
 
 Cu cheia Gemini completată în `.env`, pornește aplicația:
@@ -129,13 +151,19 @@ păstrează configurația nativă. Reducerea nivelului de raționament poate afe
 răspunsurile la probleme complexe. Bugetul maxim de ieșire nu este redus, pentru
 a evita tăierea răspunsului înainte de generarea textului.
 
-Ultimele 4 răspunsuri audio sunt păstrate în memoria fiecărei conversații, în
+Interfața web generează în paralel până la trei fragmente de voce și le trimite
+pe măsură ce sunt gata, în ordinea textului. Browserul pornește când are cel
+puțin trei secunde de audio pregătit sau a primit ultimul fragment. Fragmentele
+sunt programate consecutiv pe același ceas audio. Dacă un fragment întârzie și
+bufferul se golește, redarea reia după ce acumulează din nou suficient audio.
+
+Ultimele 4 răspunsuri audio complete sunt păstrate în memoria fiecărei conversații, în
 limita a 4 MiB. La **Ascultă**, un MP3 păstrat este refolosit fără un nou apel
 gTTS. **Conversație nouă** golește și acest cache. Prima sinteză necesită în
 continuare acces la serviciul gTTS.
 
-Răspunsurile HTTP includ antetul `Server-Timing` pentru măsurarea separată a
-transcrierii (`stt`), generării textului (`gemini`) și sintezei vocale (`tts`).
+Răspunsurile HTTP de transcriere și de generare a textului includ antetul
+`Server-Timing`, cu timpii `stt` și `gemini`.
 Timpii depind și de conexiunea la internet, serviciile externe și lungimea
 răspunsurilor. Blocarea trimiterii până la terminarea redării rămâne activă.
 

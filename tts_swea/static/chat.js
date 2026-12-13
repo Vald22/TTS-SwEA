@@ -11,6 +11,7 @@ let recordingTimer;
 const audioPlayer = new BufferedSpeechPlayer();
 let playbackVersion = 0;
 let pendingSpeech = null;
+let speechRequest = null;
 const hasMicrophone = Boolean(navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode);
 
 const statusText = {
@@ -142,14 +143,16 @@ async function request(path, options = {}) {
   return response;
 }
 
-async function postJson(path, data) {
+async function postJson(path, data, signal) {
   return request(path, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data), signal,
   });
 }
 
 function stopPlayback() {
   playbackVersion += 1;
+  speechRequest?.abort();
+  speechRequest = null;
   audioPlayer.stop();
 }
 
@@ -160,15 +163,16 @@ async function playReply(message, continueTurn = false) {
   stopPlayback();
   audioPlayer.prime();
   const version = playbackVersion;
+  speechRequest = new AbortController();
   pendingSpeech = message;
   setPhase("speaking");
   renderMessages();
   try {
-    const response = await postJson("/api/speech", { message_id: message.id, format: "segments" });
-    const data = await response.json();
+    const response = await postJson("/api/speech", { message_id: message.id, format: "stream" }, speechRequest.signal);
     if (version !== playbackVersion) return;
-    await audioPlayer.play(data.segments, () => {
-      if (version === playbackVersion) $("status").textContent = "Se redă răspunsul… Așteaptă terminarea redării pentru următorul mesaj.";
+    await audioPlayer.play(response.body, {
+      onPlaying: () => { $("status").textContent = "Se redă răspunsul… Așteaptă terminarea redării pentru următorul mesaj."; },
+      onBuffering: () => { $("status").textContent = "Se încarcă următorul fragment audio…"; },
     });
     if (version !== playbackVersion) return;
     stopPlayback();
@@ -236,6 +240,7 @@ async function sendMessage(text, retryMessage = null) {
 async function startRecording() {
   if (phase !== "idle") return;
   showError();
+  if (voiceEnabled) audioPlayer.prime();
   setPhase("opening");
   recorder = new Recorder();
   try {

@@ -1,10 +1,39 @@
-// Toate fragmentele sunt decodate înainte de pornire și redate într-un singur buffer.
-// Rețeaua și sinteza nu mai pot introduce goluri între fragmente după pornire.
+const START_BUFFER_SECONDS = 3;
+const SCHEDULE_AHEAD_SECONDS = 0.05;
+
+async function* readSpeechStream(stream) {
+  if (!stream) throw new Error("Fluxul audio nu este disponibil.");
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  let complete = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) throw new Error("Fluxul audio s-a întrerupt. Reîncearcă redarea.");
+      pending += decoder.decode(value, { stream: true });
+      let end;
+      while ((end = pending.indexOf("\n")) !== -1) {
+        const part = JSON.parse(pending.slice(0, end));
+        pending = pending.slice(end + 1);
+        if (part.error) throw new Error(part.error);
+        if (part.done) {
+          complete = true;
+          return;
+        }
+        yield part;
+      }
+    }
+  } finally {
+    if (!complete) reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 export class BufferedSpeechPlayer {
   constructor() {
     this.context = null;
-    this.source = null;
-    this.finished = null;
+    this.playback = null;
   }
 
   prime() {
@@ -14,7 +43,7 @@ export class BufferedSpeechPlayer {
       if (!this.context || this.context.state === "closed") {
         this.context = new Context();
         this.context.onstatechange = () => {
-          if (this.source && this.context.state !== "running") {
+          if (this.playback && this.context.state !== "running") {
             this.stop(new Error("Redarea audio a fost întreruptă. Reîncearcă redarea."));
           }
         };
@@ -26,59 +55,88 @@ export class BufferedSpeechPlayer {
     }
   }
 
-  async play(segments, onPlaying = () => {}) {
+  async play(stream, { onPlaying = () => {}, onBuffering = () => {} } = {}) {
     this.prime();
     if (!this.context) throw new Error("Browserul nu permite redarea audio. Folosește un browser actualizat.");
     if (this.context.state !== "running") {
       throw Object.assign(new Error("Redarea audio necesită un click."), { name: "NotAllowedError" });
     }
-    if (!Array.isArray(segments) || !segments.length) throw new Error("Răspunsul vocal este gol.");
-
-    const buffers = await Promise.all(segments.map(async (encoded) => {
-      const binary = atob(encoded);
-      const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
-      return this.context.decodeAudioData(bytes.buffer);
-    }));
-    const ranges = buffers.map((buffer, index) => this.range(buffer, index, buffers.length));
-    const frames = ranges.reduce((sum, range) => sum + range.end - range.start, 0);
-    if (!frames) throw new Error("Răspunsul vocal nu conține audio utilizabil.");
-    const channels = Math.max(...buffers.map((buffer) => buffer.numberOfChannels));
-    const combined = this.context.createBuffer(channels, frames, this.context.sampleRate);
-    let offset = 0;
-    buffers.forEach((buffer, index) => {
-      const { start, end } = ranges[index];
-      for (let channel = 0; channel < channels; channel += 1) {
-        const samples = buffer.getChannelData(Math.min(channel, buffer.numberOfChannels - 1));
-        combined.getChannelData(channel).set(samples.subarray(start, end), offset);
-      }
-      offset += end - start;
-    });
-
     return new Promise((resolve, reject) => {
-      const source = this.context.createBufferSource();
-      this.source = source;
-      this.finished = { resolve, reject };
-      source.buffer = combined;
-      source.connect(this.context.destination);
-      source.onended = () => {
-        source.disconnect();
-        this.source = null;
-        this.finished = null;
-        resolve();
-      };
-      try {
-        source.start();
-        onPlaying();
-      } catch (error) {
-        source.disconnect();
-        this.source = null;
-        this.finished = null;
-        reject(error);
-      }
+      const playback = { sources: new Set(), complete: false, resolve, reject };
+      this.playback = playback;
+      this.schedule(stream, playback, onPlaying, onBuffering).catch((error) => {
+        if (this.playback === playback) this.stop(error);
+      });
     });
   }
 
-  range(buffer, index, count) {
+  async schedule(stream, playback, onPlaying, onBuffering) {
+    const context = this.context;
+    let queued = [];
+    let buffered = 0;
+    let nextStart = 0;
+    let index = 0;
+    let gotLast = false;
+
+    const flush = (final) => {
+      if (!queued.length) return;
+      const needsBuffer = nextStart <= context.currentTime;
+      if (needsBuffer && !final && buffered < START_BUFFER_SECONDS) return;
+      if (needsBuffer) nextStart = context.currentTime + SCHEDULE_AHEAD_SECONDS;
+      for (const { buffer, start, duration } of queued) {
+        const source = context.createBufferSource();
+        source.buffer = buffer;
+        source.connect(context.destination);
+        source.onended = () => {
+          source.disconnect();
+          playback.sources.delete(source);
+          if (this.playback !== playback || playback.sources.size) return;
+          if (playback.complete) this.finish(playback);
+          else if (!gotLast) onBuffering();
+        };
+        try {
+          source.start(nextStart, start / buffer.sampleRate, duration);
+        } catch (error) {
+          source.disconnect();
+          throw error;
+        }
+        playback.sources.add(source);
+        nextStart += duration;
+      }
+      queued = [];
+      buffered = 0;
+      if (needsBuffer) onPlaying();
+    };
+
+    for await (const part of readSpeechStream(stream)) {
+      if (this.playback !== playback) return;
+      if (gotLast || typeof part.audio !== "string" || typeof part.last !== "boolean") {
+        throw new Error("Aplicația a primit un fragment audio invalid.");
+      }
+      const bytes = Uint8Array.from(atob(part.audio), (character) => character.charCodeAt(0));
+      const buffer = await context.decodeAudioData(bytes.buffer);
+      if (this.playback !== playback) return;
+      const { start, end } = this.range(buffer, index === 0, part.last);
+      const duration = (end - start) / buffer.sampleRate;
+      if (!duration) throw new Error("Un fragment vocal nu conține audio utilizabil.");
+      queued.push({ buffer, start, duration });
+      buffered += duration;
+      index += 1;
+      gotLast = part.last;
+      flush(gotLast);
+    }
+    if (this.playback !== playback) return;
+    if (!gotLast) throw new Error("Răspunsul vocal este incomplet. Reîncearcă redarea.");
+    playback.complete = true;
+    if (!playback.sources.size) this.finish(playback);
+  }
+
+  finish(playback) {
+    this.playback = null;
+    playback.resolve();
+  }
+
+  range(buffer, first, last) {
     if (!buffer.length) return { start: 0, end: 0 };
     // Eliminăm doar liniștea excesivă de la îmbinări, păstrând până la 40 ms
     // din fiecare margine. Pauzele interne ale propozițiilor rămân intacte.
@@ -87,11 +145,11 @@ export class BufferedSpeechPlayer {
     const data = Array.from({ length: buffer.numberOfChannels }, (_, channel) => buffer.getChannelData(channel));
     const audible = (frame) => data.some((samples) => Math.abs(samples[frame]) > 0.0005);
     let start = 0, end = buffer.length;
-    if (index > 0) {
+    if (!first) {
       while (start < limit && !audible(start)) start += 1;
       start = Math.max(0, start - padding);
     }
-    if (index < count - 1) {
+    if (!last) {
       while (end > Math.max(start, buffer.length - limit) && !audible(end - 1)) end -= 1;
       end = Math.min(buffer.length, end + padding);
     }
@@ -99,13 +157,15 @@ export class BufferedSpeechPlayer {
   }
 
   stop(error = new Error("Redarea a fost oprită.")) {
-    if (!this.source) return;
-    this.source.onended = null;
-    this.source.stop();
-    this.source.disconnect();
-    this.source = null;
-    this.finished?.reject(error);
-    this.finished = null;
+    const playback = this.playback;
+    if (!playback) return;
+    this.playback = null;
+    for (const source of playback.sources) {
+      source.onended = null;
+      source.stop();
+      source.disconnect();
+    }
+    playback.reject(error);
   }
 
   close() {
